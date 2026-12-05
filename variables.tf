@@ -19,6 +19,9 @@ variable "waf_config" {
           description        = optional(string, "")
           ip_address_version = optional(string, "IPV4")
           addresses          = optional(list(string), []) # CIDRs; lista vacía = no crear
+          # OPCIONAL: ARN de un IP set EXTERNO (creado fuera del módulo). Si se informa, la regla lo referencia
+          # y el módulo NO crea ningún IP set (tiene prioridad sobre 'addresses'). Su scope debe coincidir con el del Web ACL.
+          arn = optional(string, null)
           # OPCIONAL: usar la IP de un encabezado (ej. X-Forwarded-For) cuando hay un proxy delante.
           forwarded_ip_config = optional(object({
             header_name       = optional(string, "X-Forwarded-For")
@@ -29,6 +32,7 @@ variable "waf_config" {
           description         = ""
           ip_address_version  = "IPV4"
           addresses           = [] # LISTA VACÍA = no crear
+          arn                 = null
           forwarded_ip_config = null
         })
 
@@ -76,14 +80,18 @@ variable "waf_config" {
             header_name       = optional(string, "X-Forwarded-For")
             fallback_behavior = optional(string, "MATCH") # MATCH | NO_MATCH
           }), null)
-          # OPCIONAL: limitar solo las rutas que empiezan con alguno de estos prefijos (ej. ["/auth/"]).
+          # OPCIONAL: valores a buscar en la ruta (ej. ["/auth/"]); limita el rate limit solo a las rutas que coinciden.
+          # El tipo de coincidencia lo define scope_down_positional_constraint (por defecto STARTS_WITH, es decir "empieza con").
           scope_down_uri_starts_with = optional(list(string), [])
+          # OPCIONAL: tipo de coincidencia de los prefijos del scope-down (WAFv2 positional_constraint).
+          scope_down_positional_constraint = optional(string, "STARTS_WITH")
           }), {
-          limit                      = -1 # NEGATIVO = no crear
-          evaluation_window_sec      = 300
-          aggregate_key_type         = "IP"
-          forwarded_ip_config        = null
-          scope_down_uri_starts_with = []
+          limit                            = -1 # NEGATIVO = no crear
+          evaluation_window_sec            = 300
+          aggregate_key_type               = "IP"
+          forwarded_ip_config              = null
+          scope_down_uri_starts_with       = []
+          scope_down_positional_constraint = "STARTS_WITH"
         })
 
         # Byte Match - DEFAULT: null = no crear
@@ -117,11 +125,16 @@ variable "waf_config" {
     logging = optional(object({
       log_destination_arn = string
       redacted_headers    = optional(list(string), ["authorization", "cookie"])
+      redact_query_string = optional(bool, false) # redacta la query string en los logs
+      redact_uri_path     = optional(bool, false) # redacta el URI path en los logs
     }), null)
 
     # OPCIONAL: asociaciones a recursos REGIONALES. Mapa etiqueta estática => ARN del recurso.
     # (stage de API Gateway REST, ALB, pool de Cognito). No aplica a CLOUDFRONT.
     associations = optional(map(string), {})
+
+    # OPCIONAL: tags adicionales del Web ACL (se mezclan con 'name' y 'application').
+    additional_tags = optional(map(string), {})
   }))
 
   validation {
@@ -161,6 +174,26 @@ variable "waf_config" {
       ]
     ]))
     error_message = "forwarded_ip_config.fallback_behavior debe ser MATCH o NO_MATCH."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for k, waf in var.waf_config : [
+        for r in waf.rules :
+        contains(["EXACTLY", "STARTS_WITH", "ENDS_WITH", "CONTAINS", "CONTAINS_WORD"], r.statement.rate_based_statement.scope_down_positional_constraint)
+      ]
+    ]))
+    error_message = "scope_down_positional_constraint debe ser EXACTLY, STARTS_WITH, ENDS_WITH, CONTAINS o CONTAINS_WORD."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for k, waf in var.waf_config : [
+        for r in waf.rules :
+        try(r.statement.ip_set.arn, null) == null || can(regex("^arn:aws[a-z-]*:wafv2:[a-z0-9-]+:\\d{12}:(regional|global)/ipset/", r.statement.ip_set.arn))
+      ]
+    ]))
+    error_message = "ip_set.arn debe ser un ARN válido de un IP set de WAFv2 (arn:aws:wafv2:<region>:<account>:regional|global/ipset/...)."
   }
 }
 

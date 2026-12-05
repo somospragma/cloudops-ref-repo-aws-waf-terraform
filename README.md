@@ -101,7 +101,7 @@ All new inputs are optional and default to the previous behaviour, so configurat
 |---|---|---|
 | `count = true` | rule | Rule only counts (no block/allow). On managed groups it leaves the group in Count. |
 | `forwarded_ip_config` | `ip_set`, `rate_based_statement` | Evaluate the client IP from a header (e.g. `X-Forwarded-For`) when a proxy sits in front. |
-| `scope_down_uri_starts_with` | `rate_based_statement` | Rate-limit only requests whose path starts with any of the prefixes (e.g. `["/auth/"]`). |
+| `scope_down_uri_starts_with` | `rate_based_statement` | Values searched in the request path (e.g. `["/auth/"]`); only matching requests are rate-limited. The match type is set by `scope_down_positional_constraint` (default `STARTS_WITH`, i.e. path starts with the value). |
 | `logging` | Web ACL | Creates the logging configuration. Destination name must start with `aws-waf-logs-`; header fields are redacted (`authorization`, `cookie` by default). |
 | `associations` | Web ACL (REGIONAL only) | Map `label => ARN` of API Gateway stage, ALB or Cognito user pool. CloudFront uses `web_acl_id` in the distribution instead. |
 
@@ -110,6 +110,20 @@ Notes:
 - A resource can have a single Web ACL: do not associate the same resource from another module.
 - Rate rules: `limit >= 10`, `evaluation_window_sec` in `60, 120, 300, 600`.
 - See `examples/count-rate-logging-association`.
+
+## New options (v1.2.0 - backward compatible)
+
+All new inputs are optional; defaults keep the previous behaviour (no plan diff, same metric names).
+
+| Option | Where | Purpose |
+|---|---|---|
+| `arn` | `ip_set` | ARN of an **external** IP set. When set, the rule references it (with `forwarded_ip_config` if defined) and the module creates no IP set. Takes precedence over `addresses`. Scope must match the Web ACL. Validated: must match `arn:aws*:wafv2:<region>:<12-digit account>:regional|global/ipset/...`. Default `null`. |
+| `redact_query_string` | `logging` | Adds a `query_string` redacted field to the logging configuration. Default `false`. |
+| `redact_uri_path` | `logging` | Adds a `uri_path` redacted field to the logging configuration. Default `false`. |
+| `scope_down_positional_constraint` | `rate_based_statement` | Match type for `scope_down_uri_starts_with`: `EXACTLY`, `STARTS_WITH`, `ENDS_WITH`, `CONTAINS`, `CONTAINS_WORD`. Default `STARTS_WITH`. |
+| `additional_tags` | Web ACL | Extra tags merged into the Web ACL tags (`name` and `application` are kept). Default `{}`. |
+
+See `examples/external-ip-set-redaction`.
 
 ## Deployment Flow
 
@@ -191,7 +205,8 @@ The module supports the following statement types:
    |-------|-------------|------|----------|---------|
    | description | IP set description | string | no | `""` |
    | ip_address_version | IP version (IPV4 or IPV6). Must match the CIDRs in `addresses` | string | no | IPV4 |
-   | addresses | List of CIDRs to include in the IP set (e.g. `["203.0.113.0/24"]`). The statement is only created when this list is non-empty | list(string) | no | `[]` |
+   | addresses | List of CIDRs to include in the IP set (e.g. `["203.0.113.0/24"]`). The statement is created when this list is non-empty (or `arn` is set) | list(string) | no | `[]` |
+   | arn | ARN of an external IP set to reference instead of creating one (takes precedence over `addresses`); the ARN format is validated | string | no | `null` |
 
    > **Scope:** The IP set inherits its scope from the parent Web ACL (`scope` of the `waf_config` entry). You do **not** set it inside `ip_set`. Referencing an IP set whose scope differs from the Web ACL causes AWS to reject the update with `WAFInvalidParameterException: The ARN isn't valid` (field `RESOURCE_ARN`).
 
